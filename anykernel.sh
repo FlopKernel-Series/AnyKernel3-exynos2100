@@ -487,6 +487,35 @@ apply_superfloppy() {
   fi
 }
 
+mali_driver_exists() {
+  local target=$1
+  local vb_tmp="$AKHOME/.vb_check"
+  local found=1
+  local cpio_f
+  local rc
+
+  [ -f "$AKHOME/vendor_boot.img" ] || return 0
+
+  rm -rf "$vb_tmp"
+  mkdir -p "$vb_tmp"
+  (cd "$vb_tmp" && $BIN/magiskboot unpack "$AKHOME/vendor_boot.img" >/dev/null 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
+    for cpio_f in "$vb_tmp"/ramdisk.cpio* "$vb_tmp"/vendor_ramdisk/*.cpio*; do
+      [ -f "$cpio_f" ] || continue
+      $BIN/magiskboot decompress "$cpio_f" "${cpio_f}.raw" >/dev/null 2>&1 && mv -f "${cpio_f}.raw" "$cpio_f"
+      if $BIN/magiskboot cpio "$cpio_f" "exists lib/modules/mali_kbase_${target}.ko" >/dev/null 2>&1; then
+        found=0
+        break
+      fi
+    done
+  else
+    found=0
+  fi
+  rm -rf "$vb_tmp"
+  return $found
+}
+
 apply_mali_version() {
   local target=$1
   local new_hex mode_name
@@ -794,6 +823,10 @@ fi
 
 # Restore mali.version if saved in /cache/fk_feat or /vendor/etc/fkdef
 if [ -n "$mali_version" ]; then
+  if ! mali_driver_exists "$mali_version"; then
+    log_warn "Mali version: $mali_version not found in vendor_boot, falling back to r38p1"
+    mali_version="r38p1"
+  fi
   apply_mali_version "$mali_version"
 fi
 
