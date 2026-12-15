@@ -280,11 +280,60 @@ check_usb_aoffload_support() {
   fi
 }
 
+configure_aosp_nodrm() {
+  local aosp="$1"
+  local mode color_path
+  local display_lib="/vendor/lib64/libexynosdisplay.so"
+  local composer="/vendor/bin/hw/android.hardware.composer.hwc3-service.slsi"
+  local hex_prefix="616f73705f6e6f64726d3d3"
+
+  if fk_resolve_flag "aosp_nodrm" 1; then
+    mode="$FK_VAL"
+    case "$mode" in
+      0|1) ;;
+      *) log_warn "aosp_nodrm must be 0 or 1"; return 0 ;;
+    esac
+    log_rom "AOSP display: override (aosp_nodrm=$mode$(fk_tag))"
+  elif [ "$aosp" = "1" ]; then
+    if [ ! -f "$composer" ] || [ ! -r "$display_lib" ] ||
+       ! strings "$composer" 2>/dev/null | grep -Fxq 'libexynosdisplay.so'; then
+      log_rom "AOSP display: SLSI composer unavailable for detection"
+      return 0
+    fi
+
+    color_path=$(strings "$display_lib" 2>/dev/null | awk '
+      $0 == "/dev/dri/card0" { drm = 1 }
+      /ExynosDisplayFbInterface17setColorTransform/ { fbdev = 1 }
+      $0 == "libdisplaycolor_default.so" || /dqe_fd property id is abnormal/ { dqe = 1 }
+      END {
+        if (dqe) print "drm"
+        else if (drm && fbdev) print "fbdev"
+      }')
+    case "$color_path" in
+      drm) mode=0; log_rom "AOSP display: DRM color interface detected" ;;
+      fbdev) mode=1; log_rom "AOSP display: legacy SLSI composer detected" ;;
+      *) log_rom "AOSP display: unrecognized SLSI composer"; return 0 ;;
+    esac
+  else
+    return 0
+  fi
+
+  local target="${hex_prefix}${mode}"
+  local source="${hex_prefix}$((1 - mode))"
+  if "$BIN/magiskboot" hexpatch "$AKHOME/Image" "$source" "$target" >/dev/null 2>&1 ||
+     "$BIN/magiskboot" hexpatch "$AKHOME/Image" "$target" "$target" >/dev/null 2>&1; then
+    log_feat "AOSP display: aosp_nodrm=$mode"
+  else
+    log_warn "Kernel does not support aosp_nodrm"
+  fi
+}
+
 detect_aosp_mode() {
   if fk_resolve_num "aosp_mode"; then
     val="$FK_VAL"
     log_rom "Vendor type: override (aosp_mode=$val$(fk_tag))"
     apply_aosp_mode "$val"
+    configure_aosp_nodrm "$val"
     if [ "$val" -eq 1 ]; then
       check_usb_aoffload_support
     fi
@@ -308,6 +357,7 @@ detect_aosp_mode() {
 
   if [ "$fallback_oneui" -eq 1 ]; then
     log_rom "Vendor type: OneUI or stock-based"
+    configure_aosp_nodrm 0
     return 0
   fi
 
@@ -325,10 +375,12 @@ detect_aosp_mode() {
 
   if [ "$oneui_vendor" -eq 1 ]; then
     log_rom "Vendor type: OneUI or stock-based"
+    configure_aosp_nodrm 0
   else
     log_rom "Vendor type: AOSP"
     apply_aosp_mode 1
     check_usb_aoffload_support
+    configure_aosp_nodrm 1
   fi
 }
 
